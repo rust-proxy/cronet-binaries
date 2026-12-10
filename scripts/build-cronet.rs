@@ -293,6 +293,25 @@ fn patch_cronet_gn(src: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// Match the iOS I/O pump selected in base/BUILD.gn. Cronet and tvOS build
+// MessagePumpIOSForIO, so the kqueue timer feature has nothing to initialize.
+fn patch_ios_pump_features(src: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let path = src.join("base/features.cc");
+    let source = fs::read_to_string(&path)?.replace("\r\n", "\n");
+    let old = "#if !BUILDFLAG(IS_IOS) || !BUILDFLAG(USE_BLINK)";
+    let new = "#if !BUILDFLAG(IS_IOS) || (!BUILDFLAG(USE_BLINK) && !BUILDFLAG(CRONET_BUILD) && !BUILDFLAG(IS_IOS_TVOS))";
+    let header = "#include \"base/message_loop/ios_cronet_buildflags.h\"";
+    if source.contains(header) && source.matches(new).count() == 2 {
+        return Ok(());
+    }
+    let anchor = "#include \"base/message_loop/message_pump_apple.h\"";
+    if source.matches(anchor).count() != 1 || source.matches(old).count() != 2 {
+        return Err("base/features.cc kqueue initialization changed".into());
+    }
+    fs::write(path, source.replace(anchor, &format!("{header}\n{anchor}")).replace(old, new))?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // OpenWrt / musl + sysroot + clang config
 // ---------------------------------------------------------------------------
@@ -590,6 +609,9 @@ fn compile_target(src: &Path, t: &Target) {
         windows_crt::patch_gn(src).unwrap_or_else(|e| die(&format!("Windows CRT integration failed: {e}")));
     }
     let outdir = output_dir(t);
+    if t.os == "ios" {
+        patch_ios_pump_features(src).unwrap_or_else(|e| die(&format!("iOS message pump integration failed: {e}")));
+    }
     if apple_shared_library(t) {
         patch_cronet_gn(src).unwrap_or_else(|e| die(&format!("Apple dylib GN integration failed: {e}")));
         write_apple_exports(src, &outdir)
@@ -694,8 +716,8 @@ fn parse_frameworks(input: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < toks.len() {
-        if toks[i] == "-framework" && i + 1 < toks.len() {
-            out.push(format!("-framework {}", toks[i + 1]));
+        if matches!(toks[i], "-framework" | "-weak_framework") && i + 1 < toks.len() {
+            out.push(format!("{} {}", toks[i], toks[i + 1]));
             i += 2;
         } else {
             i += 1;
@@ -740,6 +762,13 @@ fn parse_link_flags(content: &str) -> LinkFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_static_link_flags_preserve_framework_strength_and_resolver() {
+        let flags = parse_link_flags("frameworks = -framework Network -weak_framework CoreTelephony\nlibs = -lresolv");
+        assert_eq!(flags.frameworks, ["-framework Network", "-weak_framework CoreTelephony"]);
+        assert_eq!(flags.libs, ["-lresolv"]);
+    }
 
     #[test]
     fn windows_crt_variants_have_separate_build_and_package_paths() {

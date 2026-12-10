@@ -159,6 +159,25 @@ jobs:
       - name: Package
         run: just package "${{ matrix.target }}" "${{ matrix.libc }}"
 
+      - name: Link the iOS static library using its packaged flags
+        if: startsWith(matrix.target, 'ios/')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          case "$TARGET" in
+            ios/arm64) sdk=iphoneos; triple=arm64-apple-ios15.0 ;;
+            ios/arm64/simulator) sdk=iphonesimulator; triple=arm64-apple-ios15.0-simulator ;;
+            ios/amd64) sdk=iphonesimulator; triple=x86_64-apple-ios15.0-simulator ;;
+            *) exit 1 ;;
+          esac
+          archive=(lib/ios_*/libcronet.a)
+          flags="${archive[0]%/*}/link_flags.txt"
+          test -s "$flags"
+          sed '/^#/d' "$flags" > "$RUNNER_TEMP/cronet-link.rsp"
+          xcrun --sdk "$sdk" clang -target "$triple" -Iinclude -c tests/dylib-smoke.c -o "$RUNNER_TEMP/smoke.o"
+          xcrun --sdk "$sdk" clang++ -target "$triple" "$RUNNER_TEMP/smoke.o" "${archive[0]}" \
+            @"$RUNNER_TEMP/cronet-link.rsp" -o "$RUNNER_TEMP/cronet-static-smoke"
+
       # Apple builds must produce a loadable dylib whose dynamic symbol table
       # exposes only Cronet's public C API.
       - name: Verify the Apple shared library
@@ -315,9 +334,8 @@ jobs:
           # iOS static and shared libraries
           for dir in artifacts/cronet-ios-*/lib/ios_*; do
             SUBDIR=$(basename "$dir" | sed 's/^ios_//')
-            if [ -f "$dir/libcronet.a" ]; then
-              cp "$dir/libcronet.a" "release/libcronet-ios-${SUBDIR}.a"
-            fi
+            cp "$dir/libcronet.a" "release/libcronet-ios-${SUBDIR}.a"
+            cp "$dir/link_flags.txt" "release/libcronet-ios-${SUBDIR}.link-flags.txt"
             if [ -f "$dir/libcronet.dylib" ]; then
               cp "$dir/libcronet.dylib" "release/libcronet-ios-${SUBDIR}.dylib"
             fi

@@ -15,6 +15,8 @@ bindings here. It produces:
 together with the C headers (`include/`) and the system link flags required to
 link the static library (`lib/<target>/link_flags.txt`).
 
+For each iOS slice, download `libcronet-ios-<slice>.link-flags.txt` alongside the matching static archive.
+
 The Chromium 154 build uses SagerNet's `cronet-go-dev-v154` dialer ABI. Use matching 154 Rust bindings for these libraries.
 
 Pushing a Git tag runs the build matrix and publishes the libraries and
